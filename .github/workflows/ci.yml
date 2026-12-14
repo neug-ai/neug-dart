@@ -1,0 +1,33 @@
+name: Dart SDK CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.2'
+      - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed lib hook test tool example
+      - run: dart analyze
+      - name: Stage the released Linux Lite C library
+        run: |
+          archive=neug-c-api-0.4.0-lite-linux-x86_64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/alibaba/neug/releases/download/v0.4.0/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "b7e5dc2519167d062015b17e532492f23a22276c95d5283c2fc2d4abae8396ba  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          python3 tool/stage_library.py linux_x64 "$RUNNER_TEMP/${archive%.tar.gz}/lib/libneug.so"
+      - run: dart test --reporter expanded
+      - run: dart run example/main.dart
