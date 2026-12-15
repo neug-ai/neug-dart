@@ -20,8 +20,9 @@ jobs:
         with:
           sdk: '3.13.2'
       - run: dart pub get
-      - run: dart format --output=none --set-exit-if-changed lib hook test tool example
+      - run: dart format --output=none --set-exit-if-changed lib hook test tool example integration_test
       - run: dart analyze
+      - run: bash -n integration_test/prepare.sh
       - name: Stage the released Linux Lite C library
         run: |
           archive=neug-c-api-0.4.0-lite-linux-x86_64.tar.gz

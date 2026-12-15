@@ -3,3 +3,5 @@ include: package:lints/recommended.yaml
 analyzer:
   exclude:
     - lib/src/bindings_generated.dart
+    # Analyzed by integration_test/prepare.sh inside the generated Flutter app.
+    - integration_test/neug_mobile_test.dart

@@ -88,7 +88,7 @@ Generation requires libclang. If the SDK is outside the NeuG source tree, set `N
 
 ```sh
 dart run tool/generate_bindings.dart
-dart format lib hook tool test example
+dart format lib hook tool test example integration_test
 dart analyze
 dart test
 ```
@@ -125,12 +125,15 @@ Set `NEUG_DART_SDK` to the extracted package directory to test it below.
 ### Run the mobile integration tests
 
 Build and stage the native library for your emulator or simulator using the
-[mobile quickstart](https://github.com/alibaba/neug/blob/main/doc/source/reference/dart_api/index.md). From the NeuG
-repository root, prepare a fresh copy of the example with the Flutter integration
-test dependency, then run both tests on the device shown by `flutter devices`.
+[mobile quickstart](https://github.com/alibaba/neug/blob/main/doc/source/reference/dart_api/index.md). From the Dart SDK
+repository root, prepare a fresh copy of the example. The script copies the
+[integration tests](integration_test/neug_mobile_test.dart) into the generated
+Flutter project and analyzes them there. By default the app uses this checkout.
+For a release check, set `NEUG_DART_SDK` to the absolute path of the unpacked
+SDK before running the same script.
 
 ```sh
-bash tests/mobile/prepare.sh ../neug_mobile_test
+bash integration_test/prepare.sh ../neug_mobile_test
 cd ../neug_mobile_test
 flutter devices
 device_id='replace-with-the-id-from-flutter-devices'
