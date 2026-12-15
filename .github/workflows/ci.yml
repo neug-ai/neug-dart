@@ -20,8 +20,9 @@ jobs:
         with:
           sdk: '3.13.2'
       - run: dart pub get
-      - run: dart format --output=none --set-exit-if-changed lib hook test tool example
+      - run: dart format --output=none --set-exit-if-changed lib hook test tool example integration_test
       - run: dart analyze
+      - run: bash -n integration_test/prepare.sh
       - name: Stage the released Linux Lite C library
         run: |
           archive=neug-c-api-0.4.0-lite-linux-x86_64.tar.gz
@@ -31,3 +32,17 @@ jobs:
           python3 tool/stage_library.py linux_x64 "$RUNNER_TEMP/${archive%.tar.gz}/lib/libneug.so"
       - run: dart test --reporter expanded
       - run: dart run example/main.dart
+
+  packaging:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: alibaba/neug
+          path: core
+          sparse-checkout: scripts
+          persist-credentials: false
+      - run: NEUG_ROOT=core python3 -m unittest discover -s test -p 'test_*.py'

@@ -1,0 +1,184 @@
+name: Release NeuG Dart
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Published NeuG release tag
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: NeuG branch, tag or commit for a dry run (no upload to Releases)
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.repository == 'alibaba/neug' && github.event_name == 'release' && github.event.action == 'published')
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.core.outputs.commit }}
+      version: ${{ steps.core.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: alibaba/neug
+          ref: ${{ inputs.core_ref || github.sha }}
+          persist-credentials: false
+      - id: core
+        env:
+          TAG: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(cat NEUG_VERSION)
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            [[ "$TAG" == "$RELEASE_TAG" && "$TAG" == "v$version" ]]
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          fi
+          test -f scripts/build_android.sh
+          test -f scripts/build_ios.sh
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: android_arm64, runner: ubuntu-24.04, abi: arm64-v8a}
+          - {target: android_x64, runner: ubuntu-24.04, abi: x86_64}
+          - {target: ios_arm64_device, runner: macos-26, sdk: device}
+          - {target: ios_arm64_simulator, runner: macos-26, sdk: simulator}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: alibaba/neug
+          ref: ${{ needs.source.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: neug-ai/neug-dart
+          ref: ${{ job.workflow_sha }}
+          path: dart-sdk
+          persist-credentials: false
+      - name: Build Android library
+        if: runner.os == 'Linux'
+        env:
+          ANDROID_ABI: ${{ matrix.abi }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" bash scripts/build_android.sh
+      - name: Build iOS library
+        if: runner.os == 'macOS'
+        run: bash scripts/build_ios.sh ${{ matrix.sdk }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dart-sdk/native/${{ matrix.target }}/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  assemble:
+    needs: [source, native]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: alibaba/neug
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: neug-ai/neug-dart
+          ref: ${{ job.workflow_sha }}
+          path: dart-sdk
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{android_arm64,android_x64,ios_arm64_device,ios_arm64_simulator}'
+          path: ${{ runner.temp }}/native
+      - run: python3 dart-sdk/tool/package_mobile.py build --native "$RUNNER_TEMP/native"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-sdk-${{ github.run_id }}
+          path: build/mobile-dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  verify:
+    needs: [source, assemble]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: alibaba/neug
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: neug-ai/neug-dart
+          ref: ${{ job.workflow_sha }}
+          path: dart-sdk
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-sdk-${{ github.run_id }}
+          path: build/mobile-dist/
+      - name: Validate and unpack the mobile SDK
+        run: |
+          python3 dart-sdk/tool/package_mobile.py verify --extract-to "$RUNNER_TEMP/sdk"
+          echo "NEUG_DART_SDK=$RUNNER_TEMP/sdk/neug-dart-sdk-$(cat NEUG_VERSION)-mobile" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - if: runner.os == 'Linux'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "platforms;android-36"'
+      - uses: ./.github/actions/test-mobile
+
+  publish:
+    needs: [source, verify]
+    if: github.repository == 'alibaba/neug' && github.event_name == 'release' && github.event.action == 'published'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-sdk-${{ github.run_id }}
+      - name: Publish the tested SDK and check both public downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          archive="neug-dart-sdk-$VERSION-mobile.tar.gz"
+          sha256sum -c "$archive.sha256"
+          assets=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
+          for asset in "$archive" "$archive.sha256"; do
+            if ! grep -Fxq "$asset" <<< "$assets"; then
+              gh release upload "v$VERSION" "$asset"
+            fi
+            curl --fail --location --retry 3 --retry-all-errors \
+              "$GITHUB_SERVER_URL/$GH_REPO/releases/download/v$VERSION/$asset" -o "$RUNNER_TEMP/$asset"
+            cmp "$asset" "$RUNNER_TEMP/$asset"
+          done
