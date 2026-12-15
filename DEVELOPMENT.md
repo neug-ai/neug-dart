@@ -1,6 +1,6 @@
 This guide is for NeuG Dart SDK maintainers. See the [README](README.md) for basic application usage. Validate the SDK on the host before preparing mobile native libraries, and regenerate the Dart bindings whenever C API declarations change.
 
-First, prepare a working NeuG library for macOS or Linux. Host-side validation means running SDK tests on the development computer, not in a mobile emulator. The standalone CI uses the published Linux x86_64 Lite C library. The mobile integration and release workflows run in [NeuG core](https://github.com/alibaba/neug).
+First, prepare a working NeuG library for macOS or Linux. Host-side validation means running SDK tests on the development computer, not in a mobile emulator. The standalone CI uses the published Linux x86_64 Lite C library. NeuG core runs the [mobile integration tests](https://github.com/alibaba/neug/blob/main/.github/workflows/mobile.yml) against this repository’s main branch. The [mobile release workflow](.github/workflows/release.yml) lives here.
 
 Install Dart 3.10 or later and the dependencies required to build NeuG C++. For source builds, clone this repository into `dart-sdk/` under the NeuG repository. From the NeuG root, run:
 
@@ -95,20 +95,32 @@ dart test
 
 ### Package the mobile SDK
 
-Update `version` in this repository's `pubspec.yaml` to match the core `NEUG_VERSION`.
-After merging the SDK change, update `.github/dart-sdk-revision` in NeuG core
-to the full merged commit SHA. Release checks require that commit on `main`.
-The Dart package ships in the NeuG release archive, without a separate pub.dev upload.
+NeuG core calls this repository's **Release NeuG Dart** workflow after publishing
+the core SDKs and extensions. The workflow builds four mobile libraries from the
+released core commit and packages them with the Dart sources from the workflow
+commit. It sets the version in the archived `pubspec.yaml` from `NEUG_VERSION`
+and records both commits in `manifest.json`. No version bump in this repository
+or separate pub.dev upload is required.
 
-With that revision checked out in `dart-sdk/` and all four mobile targets staged, run `python3 scripts/package_mobile.py build`
-from the NeuG root. The archive and SHA256 file are in `build/mobile-dist/`.
-To test the archive, run `python3 scripts/package_mobile.py verify --extract-to /path/to/new-directory`
-and set `NEUG_DART_SDK` to the extracted package directory before running the tests below.
+The workflow unpacks the archive and runs the example on an Android emulator
+and an iOS simulator. Only a published NeuG release can upload the tested archive
+and SHA-256 file to GitHub Releases. For a dry run, select **Run workflow** in this
+repository and enter a NeuG core ref that contains the mobile build scripts.
+The dry run keeps the files as workflow artifacts.
 
-The **Package mobile SDK** workflow supports manual dry runs. Full package runs
-build the SDK and exercise the extracted archive on both simulators. The release
-workflow publishes those verified files to GitHub Releases. The package uses
-the NeuG release version and a regular copy of the repository license.
+To reproduce packaging locally, use clean checkouts and stage all four targets
+under `native/`. The tool imports archive validation helpers from the core checkout.
+It expects this repository in `dart-sdk/` under NeuG by default. For a separate
+checkout set `NEUG_ROOT` to the absolute path of the core repository.
+From the Dart SDK directory, run:
+
+```sh
+python3 tool/package_mobile.py build
+python3 tool/package_mobile.py verify --extract-to /path/to/new-directory
+```
+
+The archive and checksum are in the core checkout's `build/mobile-dist/`.
+Set `NEUG_DART_SDK` to the extracted package directory to test it below.
 
 ### Run the mobile integration tests
 

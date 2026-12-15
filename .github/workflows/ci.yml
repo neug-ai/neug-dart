@@ -31,3 +31,17 @@ jobs:
           python3 tool/stage_library.py linux_x64 "$RUNNER_TEMP/${archive%.tar.gz}/lib/libneug.so"
       - run: dart test --reporter expanded
       - run: dart run example/main.dart
+
+  packaging:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: alibaba/neug
+          path: core
+          sparse-checkout: scripts
+          persist-credentials: false
+      - run: NEUG_ROOT=core python3 -m unittest discover -s test -p 'test_*.py'
