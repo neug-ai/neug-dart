@@ -2,6 +2,10 @@ name: Release NeuG Dart
 
 on:
   workflow_call:
+    secrets:
+      MOBILE_REUSE_TOKEN:
+        description: Token with Actions read access to neug-ai/neug-dart for cross-repository reuse
+        required: false
     inputs:
       version:
         description: Published NeuG release tag
@@ -47,8 +51,33 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  native:
+  resolve-reuse:
     needs: source
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run_id: ${{ steps.reuse.outputs.reuse_run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'release'
+        with:
+          repository: neug-ai/neug-dart
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - id: reuse
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.MOBILE_REUSE_TOKEN || github.token }}
+          CORE_COMMIT: ${{ needs.source.outputs.commit }}
+          DART_COMMIT: ${{ job.workflow_sha }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: python3 tool/resolve_mobile_reuse.py
+
+  native:
+    needs: [source, resolve-reuse]
+    if: needs.resolve-reuse.outputs.run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +120,11 @@ jobs:
           overwrite: true
 
   assemble:
-    needs: [source, native]
+    needs: [source, resolve-reuse, native]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      needs.resolve-reuse.result == 'success' &&
+      needs.resolve-reuse.outputs.run_id == '' && needs.native.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -118,8 +151,40 @@ jobs:
           overwrite: true
           retention-days: 7
 
+      - name: Record reusable source revisions
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CORE_COMMIT: ${{ needs.source.outputs.commit }}
+          DART_COMMIT: ${{ job.workflow_sha }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          Path('reuse.json').write_text(json.dumps({
+              'core_commit': os.environ['CORE_COMMIT'],
+              'dart_sdk_commit': os.environ['DART_COMMIT'],
+              'version': os.environ['VERSION'],
+          }))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: mobile-reuse-manifest-${{ github.run_id }}
+          path: reuse.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   verify:
-    needs: [source, assemble]
+    needs: [source, resolve-reuse, assemble]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      needs.resolve-reuse.result == 'success' &&
+      (needs.assemble.result == 'success' || needs.resolve-reuse.outputs.run_id != '')
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -139,8 +204,17 @@ jobs:
           path: dart-sdk
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: needs.resolve-reuse.outputs.run_id == ''
         with:
           name: mobile-sdk-${{ github.run_id }}
+          path: build/mobile-dist/
+      - uses: actions/download-artifact@v4
+        if: needs.resolve-reuse.outputs.run_id != ''
+        with:
+          name: mobile-sdk-${{ needs.resolve-reuse.outputs.run_id }}
+          repository: neug-ai/neug-dart
+          run-id: ${{ needs.resolve-reuse.outputs.run_id }}
+          github-token: ${{ secrets.MOBILE_REUSE_TOKEN || github.token }}
           path: build/mobile-dist/
       - name: Validate and unpack the mobile SDK
         run: |
@@ -156,15 +230,26 @@ jobs:
       - uses: ./.github/actions/test-mobile
 
   publish:
-    needs: [source, verify]
-    if: github.repository == 'alibaba/neug' && github.event_name == 'release' && github.event.action == 'published'
+    needs: [source, resolve-reuse, verify]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      github.repository == 'alibaba/neug' && github.event_name == 'release' && github.event.action == 'published'
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.resolve-reuse.outputs.run_id == ''
         with:
           name: mobile-sdk-${{ github.run_id }}
+      - uses: actions/download-artifact@v4
+        if: needs.resolve-reuse.outputs.run_id != ''
+        with:
+          name: mobile-sdk-${{ needs.resolve-reuse.outputs.run_id }}
+          repository: neug-ai/neug-dart
+          run-id: ${{ needs.resolve-reuse.outputs.run_id }}
+          github-token: ${{ secrets.MOBILE_REUSE_TOKEN || github.token }}
       - name: Publish the tested SDK and check both public downloads
         env:
           GH_TOKEN: ${{ github.token }}
